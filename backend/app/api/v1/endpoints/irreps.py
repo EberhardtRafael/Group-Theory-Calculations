@@ -2,11 +2,13 @@
 Irreps endpoints - Irreducible representation calculations
 """
 
-from typing import List
+from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
+from app.core.cartan import InvalidGroupError
 from app.core.irreps import IrrepCalculator
+from app.core.symmetry_breaking import break_symmetry
 from app.core.tensor_products import TensorProductCalculator
 from app.core.weight_systems import calculate_weight_diagram_data
 
@@ -18,7 +20,12 @@ class IrrepCreate(BaseModel):
     """Request schema for creating an irrep"""
     group_id: str
     highest_weight: List[int] = Field(..., description="Highest weight in Dynkin basis")
-    method: str = Field(default="weyl_reflection", description="Construction method")
+    method: Literal["weyl_reflection", "freudenthal"] = Field(
+        default="weyl_reflection",
+        description="Multiplicities: Freudenthal on every weight ('freudenthal') or "
+                    "Freudenthal on dominant weights + Weyl symmetry ('weyl_reflection')",
+    )
+    include_hasse: bool = Field(default=False, description="Include the Hasse diagram")
 
 
 class IrrepResponse(BaseModel):
@@ -30,6 +37,14 @@ class IrrepResponse(BaseModel):
     weights: List[List[int]]
     multiplicities: List[int]
     latex_name: str
+    name: Optional[str] = None
+    conjugate: Optional[List[int]] = None
+    self_conjugate: Optional[bool] = None
+    dynkin_index: Optional[str] = None
+    casimir: Optional[str] = None
+    congruency_class: Optional[List[str]] = None
+    method: Optional[str] = None
+    hasse: Optional[Dict[str, Any]] = None
 
 
 class TensorProductRequest(BaseModel):
@@ -37,6 +52,9 @@ class TensorProductRequest(BaseModel):
     group: str = Field(..., description="Group name (e.g., 'SU3')")
     irrep1: List[int] = Field(..., description="First irrep highest weight")
     irrep2: List[int] = Field(..., description="Second irrep highest weight")
+    additional_irreps: List[List[int]] = Field(
+        default=[], description="Further factors for products of more than two irreps"
+    )
 
 
 class TensorProductResponse(BaseModel):
@@ -59,6 +77,15 @@ class WeightSystemVisualizationResponse(BaseModel):
     num_weights: int
     weights: List[dict]
     coordinate_system: str
+    latex_name: Optional[str] = None
+
+
+class BranchingRequest(BaseModel):
+    """Request schema for breaking an irrep under symmetry breaking"""
+    group: str = Field(..., description="Group name (e.g., 'SO10')")
+    irrep: List[int] = Field(..., description="Highest weight in Dynkin basis")
+    node_index: int = Field(..., description="Node to eliminate (0-based; extended node = rank)")
+    method: Literal["standard", "extended"] = "standard"
 
 
 # Endpoints
@@ -73,21 +100,15 @@ async def create_irrep(irrep: IrrepCreate):
     """
     try:
         calc = IrrepCalculator(irrep.group_id, irrep.highest_weight)
-        data = calc.get_irrep_data()
+        data = calc.get_irrep_data(irrep.method)
+        if irrep.include_hasse:
+            data["hasse"] = calc.hasse_diagram()
         
         # Generate ID
         weight_str = "_".join(map(str, irrep.highest_weight))
         irrep_id = f"{irrep.group_id.lower()}-{weight_str}"
         
-        return {
-            "id": irrep_id,
-            "group_id": irrep.group_id,
-            "highest_weight": data["highest_weight"],
-            "dimension": data["dimension"],
-            "weights": data["weights"],
-            "multiplicities": data["multiplicities"],
-            "latex_name": data["latex_name"],
-        }
+        return {**data, "id": irrep_id, "group_id": irrep.group_id}
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -116,15 +137,7 @@ async def get_irrep(irrep_id: str):
         calc = IrrepCalculator(group_id, highest_weight)
         data = calc.get_irrep_data()
         
-        return {
-            "id": irrep_id,
-            "group_id": group_id,
-            "highest_weight": data["highest_weight"],
-            "dimension": data["dimension"],
-            "weights": data["weights"],
-            "multiplicities": data["multiplicities"],
-            "latex_name": data["latex_name"],
-        }
+        return {**data, "id": irrep_id, "group_id": group_id}
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -142,8 +155,9 @@ async def tensor_product(request: TensorProductRequest):
     """
     try:
         calc = TensorProductCalculator(request.group)
-        decomposition = calc.decompose(request.irrep1, request.irrep2)
-        latex_formula = calc.get_latex_formula(request.irrep1, request.irrep2, decomposition)
+        more = request.additional_irreps
+        decomposition = calc.decompose(request.irrep1, request.irrep2, *more)
+        latex_formula = calc.get_latex_formula(request.irrep1, request.irrep2, decomposition, *more)
         
         return {
             "decomposition": decomposition,
@@ -191,3 +205,17 @@ async def get_weight_system_visualization(request: WeightSystemVisualizationRequ
             detail=f"Failed to calculate weight system: {str(e)}"
         )
 
+
+@router.post("/branching")
+async def branch_irrep(request: BranchingRequest):
+    """
+    Decompose an irrep under symmetry breaking (section 3.5.3).
+
+    Example: SO(10), irrep [0,0,0,1,0] (the 16), node_index 4, standard
+    -> 16 -> 10 + 5bar + 1 of SU(5), with U(1) charges.
+    """
+    try:
+        breaking = break_symmetry(request.group, request.node_index, request.method)
+        return breaking.branch_irrep(request.irrep)
+    except InvalidGroupError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

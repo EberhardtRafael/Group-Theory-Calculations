@@ -2,11 +2,13 @@
 Groups endpoints - Lie group creation and manipulation
 """
 
-from typing import List, Any, Dict
+from typing import List, Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
+from app.core.cartan import InvalidGroupError
 from app.core.lie_algebra import LieAlgebraCalculator
+from app.core.symmetry_breaking import break_symmetry
 
 router = APIRouter()
 
@@ -41,6 +43,10 @@ class SymmetryBreakResponse(BaseModel):
     original_group: str
     broken_groups: List[str]
     latex: str
+    method: Optional[str] = None
+    removed_node: Optional[int] = None
+    components: List[Dict[str, Any]] = []
+    subalgebra_cartan_matrix: List[List[int]] = []
 
 
 # Endpoints
@@ -101,17 +107,21 @@ async def get_group(group_name: str):
 
 
 @router.post("/{group_id}/break-symmetry", response_model=SymmetryBreakResponse)
-async def break_symmetry(group_id: str, request: SymmetryBreakRequest):
+async def break_symmetry_endpoint(group_id: str, request: SymmetryBreakRequest):
     """
-    Break symmetry by crossing out a Dynkin diagram node.
-    
-    Example: SO(10) with node 4 crossed → SU(5) ⊗ U(1)
+    Break symmetry by eliminating a node of the Dynkin diagram (section 3.5).
+
+    - method="standard": remove node ``node_index`` (0-based) -> H x U(1)
+    - method="extended": remove a node of the extended Dynkin diagram; index
+      ``rank`` is the extra node -theta -> semisimple subalgebra of maximal rank
+
+    Example: SO(10) removing node 4 (index 3 or 4) -> SU(5) x U(1)
     """
-    # TODO: Implement symmetry breaking algorithm
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Symmetry breaking not yet implemented"
-    )
+    try:
+        result = break_symmetry(group_id, request.node_index, request.method)
+        return result.describe()
+    except InvalidGroupError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.get("/", response_model=List[Dict[str, Any]])
