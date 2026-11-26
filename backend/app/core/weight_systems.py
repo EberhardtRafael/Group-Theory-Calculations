@@ -1,183 +1,92 @@
 """
-Weight system calculation for multiplet diagrams.
+Weight systems for multiplet diagrams (section 3.6 of the dissertation).
 
-This module computes complete weight systems for irreducible representations
-and projects them into 2D/3D spaces for visualization.
+The simple roots are drawn as Euclidean vectors with the lengths and angles
+fixed by the Cartan matrix: alpha_1 along the x axis, alpha_2 in the xy plane,
+alpha_3 adding the z direction, and so on (for SU(3) this gives exactly
+alpha = (1, 0), beta = (-1/2, sqrt(3)/2)). Every weight is a combination of
+simple roots, so its position follows; multiplicities come from Freudenthal's
+formula.
+
+For SU(3) the physical quantum numbers (I3, Y) are also returned.
 """
 
-from typing import List, Tuple, Dict
-import numpy as np
+from __future__ import annotations
+
+from math import sqrt
+from typing import Dict, List
+
+from .irreps import IrrepCalculator
+from .cartan import physics_name
+
+
+def _cholesky(K: List[List[float]]) -> List[List[float]]:
+    n = len(K)
+    L = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1):
+            s = K[i][j] - sum(L[i][k] * L[j][k] for k in range(j))
+            L[i][j] = sqrt(s) if i == j else s / L[j][j]
+    return L
 
 
 class WeightSystemCalculator:
-    """Calculate weight systems for multiplet diagram visualization."""
-    
+    """Weight system of an irrep with plotting coordinates."""
+
     def __init__(self, group_name: str, dynkin_labels: List[int]):
-        """
-        Initialize weight system calculator.
-        
-        Args:
-            group_name: Group name (e.g., 'SU3', 'SU4')
-            dynkin_labels: Highest weight in Dynkin basis
-        """
-        self.group_name = group_name.upper().replace("(", "").replace(")", "")
-        self.dynkin_labels = dynkin_labels
-        self.rank = len(dynkin_labels)
-    
-    def calculate_su3_weights(self) -> List[Dict]:
-        """
-        Calculate weight system for SU(3) representations.
-        
-        Returns weights in (I₃, Y) basis for physics visualization.
-        I₃ = h₁/2, Y = (h₁ + 2*h₂)/3
-        """
-        a1, a2 = self.dynkin_labels
-        weights_with_mult = []
-        
-        # Generate all weights using dominant weight and Weyl reflections
-        # This is a simplified implementation covering common cases
-        
-        if (a1, a2) == (1, 0):  # Fundamental 3
-            # The fundamental 3 of SU(3): 3 quarks forming equilateral triangle (pointing up)
-            # Use exact coordinates for perfect equilateral triangle in (I₃, Y) space
-            sqrt3_over_2 = 0.8660254037844387  # √3/2 for perfect triangle
-            # Vertices at angles 90°, 210°, 330° from horizontal (unit distance from origin)
-            result = [
-                {"i3": 0.0, "y": 1.0, "h1": 0, "h2": 0, "multiplicity": 1},            # Top vertex
-                {"i3": -sqrt3_over_2, "y": -0.5, "h1": 0, "h2": 0, "multiplicity": 1},  # Bottom-left
-                {"i3": sqrt3_over_2, "y": -0.5, "h1": 0, "h2": 0, "multiplicity": 1},   # Bottom-right
-            ]
-            return result
-        
-        elif (a1, a2) == (0, 1):  # Anti-fundamental 3̄
-            # The anti-fundamental 3̄ of SU(3): 3 antiquarks forming inverted equilateral triangle
-            # Use exact coordinates for perfect equilateral triangle in (I₃, Y) space (pointing down)
-            sqrt3_over_2 = 0.8660254037844387  # √3/2 for perfect triangle
-            # Vertices at angles 270°, 30°, 150° from horizontal (unit distance from origin)
-            result = [
-                {"i3": 0.0, "y": -1.0, "h1": 0, "h2": 0, "multiplicity": 1},           # Bottom vertex
-                {"i3": sqrt3_over_2, "y": 0.5, "h1": 0, "h2": 0, "multiplicity": 1},   # Top-right
-                {"i3": -sqrt3_over_2, "y": 0.5, "h1": 0, "h2": 0, "multiplicity": 1},  # Top-left
-            ]
-            return result
-        
-        elif (a1, a2) == (1, 1):  # Adjoint 8
-            # The adjoint of SU(3): 6 roots forming a regular flat-topped hexagon + center
-            # Use exact coordinates for regular hexagon in (I₃, Y) space
-            # These are the 8 gluons in QCD with proper quantum numbers
-            sqrt3_over_2 = 0.8660254037844387  # √3/2 for perfect hexagon
-            # Store directly in (I₃, Y) coordinates - no conversion needed
-            result = [
-                {"i3": 1.0, "y": 0.0, "h1": 0, "h2": 0, "multiplicity": 1},              # Right
-                {"i3": -1.0, "y": 0.0, "h1": 0, "h2": 0, "multiplicity": 1},             # Left  
-                {"i3": 0.5, "y": sqrt3_over_2, "h1": 0, "h2": 0, "multiplicity": 1},     # Top-right
-                {"i3": -0.5, "y": sqrt3_over_2, "h1": 0, "h2": 0, "multiplicity": 1},    # Top-left
-                {"i3": 0.5, "y": -sqrt3_over_2, "h1": 0, "h2": 0, "multiplicity": 1},    # Bottom-right
-                {"i3": -0.5, "y": -sqrt3_over_2, "h1": 0, "h2": 0, "multiplicity": 1},   # Bottom-left
-                {"i3": 0.0, "y": 0.0, "h1": 0, "h2": 0, "multiplicity": 2},              # Center (×2)
-            ]
-            return result
-        
-        elif (a1, a2) == (2, 0):  # Sextet 6
-            weights_with_mult = [
-                {"h1": 2, "h2": 0, "mult": 1},
-                {"h1": -1, "h2": 2, "mult": 1},
-                {"h1": 1, "h2": 1, "mult": 1},
-                {"h1": -2, "h2": 1, "mult": 1},
-                {"h1": 0, "h2": -1, "mult": 1},
-                {"h1": 1, "h2": -2, "mult": 1},
-            ]
-        
-        elif (a1, a2) == (0, 2):  # Anti-sextet 6̄
-            weights_with_mult = [
-                {"h1": 0, "h2": 2, "mult": 1},
-                {"h1": 2, "h2": -1, "mult": 1},
-                {"h1": 1, "h2": 1, "mult": 1},
-                {"h1": 1, "h2": -2, "mult": 1},
-                {"h1": -1, "h2": 0, "mult": 1},
-                {"h1": -2, "h2": 1, "mult": 1},
-            ]
-        
-        elif (a1, a2) == (3, 0):  # Decuplet 10
-            weights_with_mult = [
-                {"h1": 3, "h2": 0, "mult": 1},    # highest weight
-                {"h1": 1, "h2": 1, "mult": 1},
-                {"h1": -1, "h2": 2, "mult": 1},
-                {"h1": 2, "h2": -1, "mult": 1},
-                {"h1": 0, "h2": 0, "mult": 1},
-                {"h1": -2, "h2": 1, "mult": 1},
-                {"h1": 1, "h2": -2, "mult": 1},
-                {"h1": -1, "h2": -1, "mult": 1},
-                {"h1": 0, "h2": -3, "mult": 1},
-                {"h1": -3, "h2": 0, "mult": 1},
-            ]
-        
-        elif (a1, a2) == (0, 0):  # Singlet 1
-            weights_with_mult = [
-                {"h1": 0, "h2": 0, "mult": 1},
-            ]
-        
-        else:
-            # For  other representations, return simplified version
-            weights_with_mult = [
-                {"h1": a1, "h2": a2, "mult": 1},
-            ]
-        
-        # Convert to (I₃, Y) coordinates for physics visualization
-        result = []
-        for w in weights_with_mult:
-            h1, h2 = w["h1"], w["h2"]
-            i3 = h1 / 2.0
-            y = (h1 + 2 * h2) / 3.0
-            result.append({
-                "i3": i3,
-                "y": y,
-                "h1": h1,
-                "h2": h2,
-                "multiplicity": w["mult"]
-            })
-        
-        return result
-    
+        self.irrep = IrrepCalculator(group_name, dynkin_labels)
+        self.algebra = self.irrep.algebra
+        self.dynkin_labels = list(self.irrep.highest_weight)
+        self.group_name = physics_name(self.irrep.series, self.irrep.rank)
+        self.is_su3 = (self.irrep.series, self.irrep.rank) == ("A", 2)
+
+    def _simple_root_vectors(self) -> List[List[float]]:
+        """Euclidean simple roots, scaled so that |alpha_1| = 1."""
+        alg = self.algebra
+        roots = alg.simple_roots
+        K = [[float(alg.inner(a, b)) for b in roots] for a in roots]
+        L = _cholesky(K)
+        unit = L[0][0]
+        return [[x / unit for x in row] for row in L]
+
     def get_weight_system(self) -> Dict:
-        """
-        Get complete weight system with visualization coordinates.
-        
-        Returns:
-            Dictionary with weights, dimension, and metadata
-        """
-        if self.group_name in ["SU3", "A2"]:
-            weights = self.calculate_su3_weights()
-            dimension = sum(w["multiplicity"] for w in weights)
-            
-            return {
-                "group": self.group_name,
-                "dynkin_labels": self.dynkin_labels,
-                "dimension": dimension,
-                "num_weights": len(weights),
-                "weights": weights,
-                "coordinate_system": "i3_y",  # (I₃, Y) for SU(3)
+        weights, mults = self.irrep.calculate_weights()
+        alg = self.algebra
+        basis = self._simple_root_vectors()
+        n = alg.rank
+        points = []
+        for w, m in zip(weights, mults):
+            c = [float(x) for x in alg.to_root_coords(tuple(w))]
+            pos = [sum(c[i] * basis[i][k] for i in range(n)) for k in range(n)]
+            pos = [round(x, 12) + 0.0 for x in pos]
+            point = {
+                "dynkin": w,
+                "multiplicity": m,
+                "position": pos[:3],
+                "h1": w[0],
+                "h2": w[1] if n > 1 else 0,
             }
-        else:
-            # For now, unsupported groups return error
-            return {
-                "group": self.group_name,
-                "dynkin_labels": self.dynkin_labels,
-                "error": f"Weight system calculation not yet implemented for {self.group_name}",
-                "weights": []
-            }
+            if self.is_su3:
+                # Physical quantum numbers: I3 = a1/2, Y = (a1 + 2 a2)/3
+                point["i3"] = w[0] / 2
+                point["y"] = (w[0] + 2 * w[1]) / 3
+            else:
+                point["i3"] = pos[0]
+                point["y"] = pos[1] if n > 1 else 0.0
+            points.append(point)
+
+        return {
+            "group": self.group_name,
+            "dynkin_labels": self.dynkin_labels,
+            "dimension": sum(mults),
+            "num_weights": len(points),
+            "weights": points,
+            # For SU(3), i3/y are (I3, Y); "position" is always the Euclidean
+            # plot position (2D or the first 3 coordinates).
+            "coordinate_system": "i3_y" if self.is_su3 else "euclidean",
+            "latex_name": self.irrep.get_latex_name(),
+        }
 
 
 def calculate_weight_diagram_data(group: str, irrep: List[int]) -> Dict:
-    """
-    Calculate weight diagram data for visualization.
-    
-    Args:
-        group: Group name (e.g., 'SU3')
-        irrep: Dynkin labels [a1, a2, ...]
-    
-    Returns:
-        Dictionary with visualization-ready weight data
-    """
-    calculator = WeightSystemCalculator(group, irrep)
-    return calculator.get_weight_system()
+    return WeightSystemCalculator(group, irrep).get_weight_system()

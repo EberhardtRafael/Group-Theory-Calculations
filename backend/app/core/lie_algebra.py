@@ -1,241 +1,167 @@
 """
-Lie Algebra calculations using SymPy.
+Lie algebra properties for the groups API.
 
-This module provides high-level wrappers around SymPy's Lie algebra functionality
-for use in the FastAPI endpoints.
+Everything is generated from the Cartan matrix by ``app.core.algebra`` (no
+external math library is used). Roots are given in the Dynkin basis, where the
+simple roots are the rows of the Cartan matrix.
 """
 
-from typing import List, Dict, Tuple, Optional
-import re
-import numpy as np
-from sympy.liealgebras.root_system import RootSystem
-from sympy.liealgebras.cartan_type import CartanType
+from __future__ import annotations
+
+from typing import Dict, List
+
+from .algebra import LieAlgebra
+from .cartan import (
+    InvalidGroupError,
+    cartan_name,
+    parse_group_name,
+    physics_name,
+)
+from .irreps import resolve_group, simple_algebra
+from .symmetry_breaking import extended_cartan_matrix, extended_marks
 
 
 def parse_physics_notation(group_name: str) -> str:
-    """
-    Parse physics notation to Cartan type.
-    
-    Examples:
-        SU(5) -> A4
-        SO(10) -> D5
-        Sp(6) -> C3
-        A7 -> A7 (pass through)
-    """
-    group_clean = group_name.upper().replace(" ", "")
-    
-    # SU(n) -> A_{n-1}
-    match = re.match(r'SU\(?(\d+)\)?', group_clean)
-    if match:
-        n = int(match.group(1))
-        return f"A{n-1}"
-    
-    # SO(2n) -> D_n for even dimensions >= 8
-    # SO(2n+1) -> B_n for odd dimensions
-    match = re.match(r'SO\(?(\d+)\)?', group_clean)
-    if match:
-        dim = int(match.group(1))
-        if dim % 2 == 0 and dim >= 8:
-            return f"D{dim//2}"
-        elif dim % 2 == 1:
-            return f"B{(dim-1)//2}"
-        elif dim == 6:
-            return "D3"
-        elif dim == 4:
-            return "D2"
-        elif dim == 2:
-            return "A1"
-    
-    # Sp(2n) or USp(2n) -> C_n
-    match = re.match(r'U?SP\(?(\d+)\)?', group_clean)
-    if match:
-        dim = int(match.group(1))
-        if dim % 2 == 0:
-            return f"C{dim//2}"
-    
-    # Already in Cartan notation (A5, B3, C4, D6, E6, E7, E8, F4, G2)
-    if re.match(r'^[A-G]\d+$', group_clean):
-        return group_clean
-    
-    # Fallback
-    return group_clean
+    """Physics or Cartan notation -> Cartan type string (SU(5) -> 'A4')."""
+    series, rank = parse_group_name(group_name)
+    return cartan_name(series, rank)
 
 
 def cartan_to_physics(cartan_type: str) -> str:
-    """Convert Cartan type to physics notation."""
-    match = re.match(r'([A-G])(\d+)', cartan_type)
-    if not match:
-        return cartan_type
-    
-    series, n_str = match.groups()
-    n = int(n_str)
-    
-    if series == 'A':
-        return f"SU({n+1})"
-    elif series == 'B':
-        return f"SO({2*n+1})"
-    elif series == 'C':
-        return f"Sp({2*n})"
-    elif series == 'D':
-        return f"SO({2*n})"
-    else:
-        return cartan_type
+    """Cartan type -> physics notation ('D5' -> 'SO(10)')."""
+    series, rank = parse_group_name(cartan_type)
+    return physics_name(series, rank)
 
 
 class LieAlgebraCalculator:
-    """Calculator for Lie algebra properties and operations."""
-    
+    """Calculator for the structure of a simple Lie algebra."""
+
     def __init__(self, group_name: str):
-        """
-        Initialize calculator for a specific group.
-        
-        Args:
-            group_name: Either physics notation (e.g., 'SU(10)', 'SO(14)') 
-                       or Cartan type (e.g., 'A9', 'D7')
-        """
         self.group_name = group_name.strip()
-        
-        # Parse to Cartan type
-        self.cartan_type = parse_physics_notation(self.group_name)
-        self.physics_name = cartan_to_physics(self.cartan_type)
-        
-        # Initialize SymPy objects
-        self.cartan = CartanType(self.cartan_type)
-        self.root_system = RootSystem(self.cartan_type)
-    
+        self.series, self.rank = resolve_group(self.group_name)
+        self.cartan_type = cartan_name(self.series, self.rank)
+        self.physics_name = physics_name(self.series, self.rank)
+        self.algebra: LieAlgebra = simple_algebra(self.series, self.rank)
+
     def get_rank(self) -> int:
-        """Get the rank of the Lie algebra."""
-        return self.cartan.rank()
-    
+        return self.rank
+
     def get_dimension(self) -> int:
-        """Get the dimension (number of generators) of the Lie algebra."""
-        # For simple Lie algebras: dim = rank + number of roots
-        return self.get_rank() + len(self.root_system.all_roots())
-    
+        return self.algebra.dimension
+
     def get_cartan_matrix(self) -> List[List[int]]:
-        """Get the Cartan matrix as a list of lists."""
-        cartan_matrix = self.cartan.cartan_matrix()
-        rank = self.get_rank()
-        
-        # Convert sympy Matrix to list of lists
-        matrix = []
-        for i in range(rank):
-            row = []
-            for j in range(rank):
-                row.append(int(cartan_matrix[i, j]))
-            matrix.append(row)
-        
-        return matrix
-    
-    def get_simple_roots(self) -> List[List[float]]:
-        """Get the simple roots as a list of vectors."""
-        simple_roots_dict = self.root_system.simple_roots()
-        
-        # Convert to list of lists, maintaining order
-        roots = []
-        for i in range(1, len(simple_roots_dict) + 1):
-            root = simple_roots_dict[i]
-            roots.append([float(x) for x in root])
-        
-        return roots
-    
-    def get_positive_roots(self) -> List[List[float]]:
-        """Get all positive roots."""
-        all_roots = self.root_system.all_roots()
-        num_positive = len(all_roots) // 2
-        
-        positive_roots = []
-        for i in range(1, num_positive + 1):
-            root = all_roots[i]
-            positive_roots.append([float(x) for x in root])
-        
-        return positive_roots
-    
-    def get_all_roots(self) -> List[List[float]]:
-        """Get all roots (positive and negative)."""
-        all_roots_dict = self.root_system.all_roots()
-        
-        roots = []
-        for i in sorted(all_roots_dict.keys()):
-            root = all_roots_dict[i]
-            roots.append([float(x) for x in root])
-        
-        return roots
-    
+        return [list(row) for row in self.algebra.cartan_matrix]
+
+    def get_simple_roots(self) -> List[List[int]]:
+        """Simple roots in the Dynkin basis (rows of the Cartan matrix)."""
+        return [list(r) for r in self.algebra.simple_roots]
+
+    def get_positive_roots(self) -> List[List[int]]:
+        """Positive roots in the Dynkin basis, ordered by height."""
+        return [list(r) for r in self.algebra.positive_roots]
+
+    def get_positive_roots_simple_basis(self) -> List[List[int]]:
+        """Positive roots as integer combinations of simple roots."""
+        return [list(c) for c in self.algebra.positive_root_coords]
+
+    def get_all_roots(self) -> List[List[int]]:
+        pos = self.get_positive_roots()
+        return pos + [[-x for x in r] for r in pos]
+
     def get_algebra_info(self) -> Dict:
-        """Get complete information about the Lie algebra."""
-        all_roots = self.root_system.all_roots()
-        
+        alg = self.algebra
         return {
             "cartan_type": self.cartan_type,
             "physics_name": self.physics_name,
-            "rank": self.get_rank(),
-            "dimension": self.get_dimension(),
-            "num_roots": len(all_roots),
-            "num_positive_roots": len(all_roots) // 2,
+            "rank": self.rank,
+            "dimension": alg.dimension,
+            "num_roots": 2 * len(alg.positive_roots),
+            "num_positive_roots": len(alg.positive_roots),
+            "highest_root": list(alg.highest_root),
+            "weyl_vector": list(alg.weyl_vector),
+            "root_lengths_squared": [str(x) for x in alg.root_lengths_squared],
         }
-    
+
     def get_root_system_data(self) -> Dict:
-        """Get complete root system data."""
         return {
             "simple_roots": self.get_simple_roots(),
             "positive_roots": self.get_positive_roots(),
+            "positive_roots_simple_basis": self.get_positive_roots_simple_basis(),
             "cartan_matrix": self.get_cartan_matrix(),
+            "highest_root": list(self.algebra.highest_root),
         }
-    
+
     def get_dynkin_diagram(self) -> Dict:
         """
-        Get Dynkin diagram representation.
-        
-        Returns a simple textual representation and connectivity info.
+        Dynkin diagram built from the Cartan matrix (section 3.1): nodes are
+        simple roots, the number of lines between i and j is
+        A_ij * A_ji, and short roots are drawn as filled circles.
         """
-        rank = self.get_rank()
-        cartan_matrix = self.get_cartan_matrix()
-        
-        # Build connectivity from Cartan matrix
+        A = self.algebra.cartan_matrix
+        rank = self.rank
+        lengths = self.algebra.root_lengths_squared
+        longest = max(lengths)
         edges = []
         for i in range(rank):
             for j in range(i + 1, rank):
-                if cartan_matrix[i][j] != 0:
-                    # Off-diagonal non-zero means connected
-                    edge_type = abs(cartan_matrix[i][j])
-                    edges.append({"from": i, "to": j, "type": edge_type})
-        
-        # Create simple ASCII representation
-        diagram_lines = []
-        
-        if self.cartan_type.startswith("A"):
-            # A_n: Linear chain
-            diagram_lines.append("---".join(["O"] * rank))
-            diagram_lines.append(" ".join(str(i) for i in range(rank)))
-        elif self.cartan_type.startswith("D"):
-            # D_n: Fork at the end
-            diagram_lines.append(f"Dynkin diagram for {self.cartan_type}")
-            diagram_lines.append("(Fork-shaped diagram)")
-        elif self.cartan_type.startswith("E"):
-            # E_n: Special exceptional structure
-            diagram_lines.append(f"Dynkin diagram for {self.cartan_type}")
-            diagram_lines.append("(Exceptional group diagram)")
-        else:
-            diagram_lines.append(f"Dynkin diagram for {self.cartan_type}")
-        
+                if A[i][j] != 0:
+                    edge = {"from": i, "to": j, "type": A[i][j] * A[j][i]}
+                    if A[i][j] != A[j][i]:
+                        # arrow points towards the shorter root
+                        edge["short_end"] = i if lengths[i] < lengths[j] else j
+                    edges.append(edge)
+
+        ext = extended_cartan_matrix(self.algebra)
+        ext_edges = [
+            {"from": rank, "to": j, "type": ext[rank][j] * ext[j][rank]}
+            for j in range(rank) if ext[rank][j] != 0
+        ]
+        if rank == 1:
+            ext_edges = [{"from": 1, "to": 0, "type": 4}]
+
         return {
-            "diagram_string": "\n".join(diagram_lines),
+            "diagram_string": self._ascii(edges),
             "vertices": list(range(rank)),
             "edges": edges,
-            "node_labels": [f"α{i+1}" for i in range(rank)],
+            "node_labels": [f"α{i + 1}" for i in range(rank)],
+            "short_nodes": [i for i in range(rank) if lengths[i] < longest],
             "cartan_type": self.cartan_type,
+            "extended": {
+                "extra_node": rank,
+                "edges": ext_edges,
+                "marks": extended_marks(self.algebra),
+            },
         }
-    
+
+    def _ascii(self, edges) -> str:
+        """Text drawing for chains (A, B, C, F, G); edge list otherwise."""
+        bars = {1: "---", 2: "==", 3: "≡≡"}
+        if all(abs(e["from"] - e["to"]) == 1 for e in edges) and len(edges) == self.rank - 1:
+            parts = ["O"]
+            for e in sorted(edges, key=lambda e: e["from"]):
+                link = bars.get(e["type"], "---")
+                if "short_end" in e:
+                    # the arrow points towards the shorter root
+                    link = link + ">" if e["short_end"] == e["to"] else "<" + link
+                parts.append(link)
+                parts.append("O")
+            return "".join(parts) + "\n" + "   ".join(f"{i + 1}" for i in range(self.rank))
+        return "\n".join(f"α{e['from'] + 1} -{e['type']}- α{e['to'] + 1}" for e in edges)
+
     @staticmethod
     def list_available_groups() -> List[Dict]:
-        """List all supported groups."""
-        supported = [
-            {"cartan_type": "A2", "physics_name": "SU(3)", "rank": 2},
-            {"cartan_type": "A4", "physics_name": "SU(5)", "rank": 4},
-            {"cartan_type": "D5", "physics_name": "SO(10)", "rank": 5},
-            {"cartan_type": "E6", "physics_name": "E6", "rank": 6},
-            {"cartan_type": "E7", "physics_name": "E7", "rank": 7},
-            {"cartan_type": "E8", "physics_name": "E8", "rank": 8},
-        ]
-        return supported
+        """A selection of commonly used groups (any valid name is accepted)."""
+        names = ["SU2", "SU3", "SU4", "SU5", "SU6", "SO7", "Sp6", "SO10", "G2", "F4", "E6", "E7", "E8"]
+        out = []
+        for n in names:
+            s, r = parse_group_name(n)
+            out.append({"cartan_type": cartan_name(s, r), "physics_name": physics_name(s, r), "rank": r})
+        return out
+
+
+__all__ = [
+    "InvalidGroupError",
+    "LieAlgebraCalculator",
+    "parse_physics_notation",
+    "cartan_to_physics",
+]
