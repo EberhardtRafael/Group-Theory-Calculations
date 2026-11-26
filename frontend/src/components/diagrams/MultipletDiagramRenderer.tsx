@@ -42,10 +42,11 @@ const MultipletDiagramRenderer = ({ group, irrep, dimension = '2d' }: MultipletD
         // Store full response data
         setWeightData(response.data);
         
-        // Map from API coordinates (i3, y) to display coordinates (x, y)
+        // Plot the Euclidean position (true root lengths and angles, so SU(3)
+        // multiplets are regular triangles/hexagons); fall back to (i3, y).
         const weightPoints: WeightPoint[] = response.data.weights.map(w => ({
-          x: w.i3,
-          y: w.y,
+          x: w.position?.[0] ?? w.i3,
+          y: w.position?.[1] ?? w.y,
           multiplicity: w.multiplicity,
         }));
         

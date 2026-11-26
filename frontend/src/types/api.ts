@@ -99,11 +99,17 @@ export interface TensorProductResponse {
 // ============================================================================
 
 export interface WeightPoint {
+  /** SU(3): isospin I3. Other groups: same as position[0]. */
   i3: number;
+  /** SU(3): hypercharge Y. Other groups: same as position[1]. */
   y: number;
   h1: number;
   h2: number;
   multiplicity: number;
+  /** Full weight in the Dynkin basis */
+  dynkin?: number[];
+  /** Euclidean plot position (simple roots drawn with their true lengths/angles) */
+  position?: number[];
 }
 
 export interface WeightSystemVisualizationRequest {
